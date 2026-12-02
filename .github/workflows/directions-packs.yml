@@ -1,0 +1,275 @@
+# Directions and address search packs (README, "Directions and address search packs"; placepacks/directions.py,
+# placepacks/addressbook.py, placepacks/directions_build.py), once a month:
+#
+# - routing packs: each US state's OpenStreetMap street network as the Valhalla routing engine's tiles in one file
+#   (us-vermont-routing.tar), for offline turn-by-turn walking and driving directions;
+# - address books: each state's street addresses (us-vermont.addrbook): the USDOT National Address Database (public
+#   domain) and OpenStreetMap's addr:* tags (ODbL), duplicates merged, searchable by their words, and linked by key
+#   to the named places of the state's place packs (nothing of the place packs is copied).
+#
+# - When: the 9th of each month (06:23 UTC), a week after the place packs (build-packs.yml, the 2nd), so the links
+#   use the new place packs. By hand: Actions, "Directions and address search packs", Run workflow; "regions" takes
+#   state ids (us-vermont us-rhode-island; empty: every state, DC and Puerto Rico) and "kinds" routing, addresses
+#   or both.
+# - nad: the National Address Database (about 8.5 GB) is read once per NAD release and split per state into the
+#   release "directions-inputs" (nad-<region>.csv.gz, then nad-version.txt last; not for download). The NAD zip
+#   comes from the Actions cache the place pack build keeps (key nad-*), else from data.transportation.gov.
+# - build: one job per state, at most four at a time (one Geofabrik download per job, as Geofabrik asks of
+#   automatic downloads; the project's User-Agent on every request): the state's extract (checked against
+#   Geofabrik's .md5), the routing tiles (pyvalhalla), the place packs for the links (release "packs"), the address
+#   book; each pack compressed into parts under 2 GB with their SHA-256 (directions_build package).
+# - publish: the only job that writes the packs (contents: write). The new parts go to the release "directions"
+#   first, then directions.json (the list the programs read) last; then the files no list names are deleted. A state
+#   whose build failed keeps its previous packs in the list.
+# Only the repository's own GITHUB_TOKEN is used. This workflow never touches build-packs.yml's releases.
+name: Directions and address search packs
+
+on:
+  schedule:
+    - cron: "23 6 9 * *"
+  workflow_dispatch:
+    inputs:
+      regions:
+        description: "State ids separated by spaces, for example us-vermont us-rhode-island (empty: every state, DC and Puerto Rico)"
+        required: false
+        default: ""
+      kinds:
+        description: "What to build: routing, addresses, or both separated by a space"
+        required: false
+        default: "routing addresses"
+
+# Read-only by default; only nad (the release "directions-inputs") and publish (the release "directions") write.
+permissions:
+  contents: read
+
+concurrency:
+  group: directions-packs
+  cancel-in-progress: false
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      addresses: ${{ steps.plan.outputs.addresses }}
+      routing: ${{ steps.plan.outputs.routing }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false   # this job pushes no commit: the token is not left in .git/config
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Choose the states and the kinds
+        id: plan
+        env:
+          REGIONS: ${{ inputs.regions }}
+          KINDS: ${{ inputs.kinds }}
+        run: |
+          # An unknown id stops here, naming the known ones.
+          echo "matrix=$(python -m placepacks.directions_build plan --only "$REGIONS")" >> "$GITHUB_OUTPUT"
+          kinds="${KINDS:-routing addresses}"
+          case " $kinds " in *" addresses "*) echo "addresses=yes" >> "$GITHUB_OUTPUT";; *) echo "addresses=no" >> "$GITHUB_OUTPUT";; esac
+          case " $kinds " in *" routing "*) echo "routing=yes" >> "$GITHUB_OUTPUT";; *) echo "routing=no" >> "$GITHUB_OUTPUT";; esac
+          cat "$GITHUB_OUTPUT"
+
+  nad:
+    needs: plan
+    if: ${{ needs.plan.outputs.addresses == 'yes' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: write   # the NAD's state slices are stored in, and replaced in, the release "directions-inputs"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false   # this job pushes no commit: the token is not left in .git/config
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Is the stored split of the NAD current?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          now=$(python -m placepacks.directions_build nad-version)
+          stored=""
+          if gh release download directions-inputs --repo "$REPO" --pattern nad-version.txt --dir stored 2>/dev/null; then
+            stored=$(cat stored/nad-version.txt)
+          fi
+          echo "The NAD now: ${now:-unknown}; split stored: ${stored:-none}"
+          if [ -n "$stored" ] && { [ -z "$now" ] || [ "$now" = "$stored" ]; }; then
+            echo "split=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "split=yes" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=${now:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Make room on the disk
+        if: ${{ steps.check.outputs.split == 'yes' }}
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+      # The place pack build keeps the NAD zip in the Actions cache (key nad-*); it is used when it is there.
+      - name: Restore the cached NAD download
+        if: ${{ steps.check.outputs.split == 'yes' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
+        with:
+          path: national/nad
+          key: nad-${{ github.run_id }}
+          restore-keys: nad-
+      - name: Split the NAD per state and store the slices
+        if: ${{ steps.check.outputs.split == 'yes' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          command -v unzip >/dev/null || (sudo apt-get update && sudo apt-get install -y unzip)
+          mkdir -p national/nad
+          zip=$(python -m placepacks.directions_build fetch-nad --dir national/nad)
+          WORK=/mnt/directions-nad
+          if ! (sudo mkdir -p "$WORK" && sudo chown "$(id -u):$(id -g)" "$WORK"); then WORK="$PWD/nad-split"; fi
+          python -m placepacks.directions_build nad-split "$zip" --out "$WORK"
+          gh release view directions-inputs --repo "$REPO" >/dev/null 2>&1 || gh release create directions-inputs --repo "$REPO" --title "Directions inputs (for the build, not for download)" --notes "The National Address Database split per state, read by directions-packs.yml. Not for download: the address books are in the release directions." --prerelease --latest=false
+          for f in "$WORK"/*/nad.csv.gz; do
+            region=$(basename "$(dirname "$f")")
+            cp "$f" "nad-$region.csv.gz"
+            for attempt in 1 2 3; do
+              gh release upload directions-inputs "nad-$region.csv.gz" --repo "$REPO" --clobber && break
+              sleep 30
+            done
+            rm "nad-$region.csv.gz"
+          done
+          printf '%s' "$VERSION" > nad-version.txt
+          gh release upload directions-inputs nad-version.txt --repo "$REPO" --clobber
+
+  build:
+    needs: [plan, nad]
+    # Also when nad was skipped (routing only) or failed (the stored slices are used).
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false   # this job pushes no commit: the token is not left in .git/config
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-directions.txt
+      - name: Make room on the disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+      - name: Build the state's packs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REGION: ${{ matrix.region }}
+          ROUTING: ${{ needs.plan.outputs.routing }}
+          ADDRESSES: ${{ needs.plan.outputs.addresses }}
+        run: |
+          WORK=/mnt/directions-work
+          if ! (sudo mkdir -p "$WORK" && sudo chown "$(id -u):$(id -g)" "$WORK"); then WORK="$PWD/work"; fi
+          DATE=$(date -u +%Y%m%d)
+          mkdir -p "$WORK/out" dist
+          osm_date=$(python -m placepacks.directions_build fetch-osm "$REGION" --out "$WORK/$REGION.osm.pbf" | tail -n 1)
+          if [ "$ROUTING" = "yes" ]; then
+            python -m placepacks.directions_build routing "$REGION" --pbf "$WORK/$REGION.osm.pbf" --out "$WORK/out"
+            python -c "import json,sys; c=json.load(open(sys.argv[1])); json.dump({'osm_date': sys.argv[2], 'engine': 'valhalla ' + __import__('valhalla').__version__, 'counts': c}, open(sys.argv[3], 'w'))" "$WORK/out/$REGION-routing-counts.json" "$osm_date" "$WORK/routing-extra.json"
+            python -m placepacks.directions_build package "$REGION" routing "$WORK/out/$REGION-routing.tar" --out dist --date "$DATE" --extra "$WORK/routing-extra.json"
+            rm -f "$WORK/out/$REGION-routing.tar"
+          fi
+          if [ "$ADDRESSES" = "yes" ]; then
+            mkdir -p "$WORK/nad/$REGION" "$WORK/packs"
+            if gh release download directions-inputs --repo "$REPO" --pattern "nad-$REGION.csv.gz" --dir "$WORK/nad" 2>/dev/null; then
+              mv "$WORK/nad/nad-$REGION.csv.gz" "$WORK/nad/$REGION/nad.csv.gz"
+            else
+              echo "No NAD slice for $REGION (the NAD does not cover it): OpenStreetMap's addresses only."
+            fi
+            PLACEPACKS_DIR="$WORK/packs" python -m placepacks.directions_build place-packs "$REGION" --out "$WORK/packs" || true
+            python -m placepacks.directions_build addresses "$REGION" --pbf "$WORK/$REGION.osm.pbf" --nad "$WORK/nad" --packs "$WORK/packs" --out "$WORK/out"
+            python -c "import json,sys; c=json.load(open(sys.argv[1])); json.dump({'osm_date': sys.argv[2], 'counts': c}, open(sys.argv[3], 'w'))" "$WORK/out/$REGION-addresses-counts.json" "$osm_date" "$WORK/addresses-extra.json"
+            python -m placepacks.directions_build package "$REGION" addresses "$WORK/out/$REGION.addrbook" --out dist --date "$DATE" --extra "$WORK/addresses-extra.json"
+          fi
+          ls -la dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: directions-${{ matrix.region }}
+          path: dist/
+          retention-days: 5
+          compression-level: 0
+          if-no-files-found: ignore
+
+  publish:
+    needs: [plan, build]
+    # Also when some states failed: they keep their previous packs.
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: write   # the new packs and directions.json are stored in, and older packs deleted from, "directions"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false   # this job pushes no commit: the token is not left in .git/config
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Make room on the disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: directions-*
+          merge-multiple: true
+          path: dist
+      - name: Publish in the release "directions"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p dist previous
+          if ! ls dist/*.json >/dev/null 2>&1; then echo "No pack was built."; exit 1; fi
+          gh release view directions --repo "$REPO" >/dev/null 2>&1 || gh release create directions --repo "$REPO" --title "place-packs: directions and address search packs" --notes "Turn-by-turn walking and driving directions (Valhalla routing tiles from OpenStreetMap, ODbL) and street address search (USDOT National Address Database, public domain, and OpenStreetMap, ODbL) for each US state. directions.json lists them; programs download them as they are needed. README, \"Directions and address search packs\"." --latest=false
+          gh release download directions --repo "$REPO" --pattern directions.json --dir previous 2>/dev/null || true
+          # 1. The new parts (dated names: a file a program is downloading is never replaced).
+          for f in dist/*.gz dist/*.gz.part*; do
+            [ -f "$f" ] || continue
+            for attempt in 1 2 3 4; do
+              gh release upload directions "$f" --repo "$REPO" --clobber && break
+              if [ "$attempt" = 4 ]; then echo "Could not upload $f"; exit 1; fi
+              sleep 60
+            done
+          done
+          # 2. The list, last.
+          python -m placepacks.directions_build list --entries dist --previous previous/directions.json --out directions.json --date "$(date -u +%Y%m%d)"
+          gh release upload directions directions.json --repo "$REPO" --clobber
+          # 3. Files no list names.
+          gh release view directions --repo "$REPO" --json assets --jq '.assets[].name' | while read -r name; do
+            [ "$name" = "directions.json" ] && continue
+            grep -qxF "$name" keep.txt || gh release delete-asset directions "$name" --repo "$REPO" -y || true
+          done
+      - name: Sizes
+        if: ${{ always() }}
+        run: |
+          [ -f directions.json ] || exit 0
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          d = json.load(open("directions.json"))
+          rows = sorted(d["packs"].values(), key=lambda e: (e["kind"], e["region"]))
+          print("| Region | Kind | Download (MB) | On disk (MB) | Parts |")
+          print("|---|---|---|---|---|")
+          for e in rows:
+              down = sum(p["size"] for p in e["parts"]) / 1e6
+              print(f"| {e['region']} | {e['kind']} | {down:,.1f} | {e['size'] / 1e6:,.1f} | {len(e['parts'])} |")
+          for kind in ("routing", "addresses"):
+              ks = [e for e in rows if e["kind"] == kind]
+              if ks:
+                  print(f"\n{kind}: {len(ks)} packs, {sum(sum(p['size'] for p in e['parts']) for e in ks) / 1e9:,.2f} GB to download, {sum(e['size'] for e in ks) / 1e9:,.2f} GB on disk")
+          PY

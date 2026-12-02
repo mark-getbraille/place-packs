@@ -89,7 +89,11 @@ def test_the_workflow():
     assert all(re.fullmatch(r"secrets\.[A-Z0-9_]+_API_KEY", s) for s in re.findall(r"secrets\.\w+", text))
     assert "github.token" in text
     jobs = doc["jobs"]
-    assert list(jobs) == ["plan", "chain-plan", "chain-read", "chain-store", "prepare", "build", "publish"]
+    assert list(jobs) == ["plan", "chain-plan", "chain-read", "chain-store", "prepare", "extracts", "build",
+                          "publish"]
+    # Each Geofabrik extract once per run, shared through the release "osm-extracts" (placepacks/osm_store.py).
+    assert jobs["extracts"]["permissions"] == {"contents": "write"} and "extracts" in jobs["build"]["needs"]
+    assert "osm_store fill" in jobs["extracts"]["steps"][-1]["run"]
     assert jobs["build"]["strategy"]["max-parallel"] <= 10 and jobs["build"]["timeout-minutes"] <= 360
     # A leg that times out must not stop the publishing of the regions that finished.
     assert "needs.build.result != 'cancelled'" not in jobs["publish"]["if"] and "always()" in jobs["publish"]["if"]

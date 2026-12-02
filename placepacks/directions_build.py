@@ -392,23 +392,18 @@ def plan(only=""):
 
 
 def fetch_osm(region_id, target):
-    """Download a state's OpenStreetMap extract from Geofabrik (its folder address first, then the older flat
-    one), checked against Geofabrik's .md5 file. Returns the extract's date from its Last-Modified ("" if none)."""
-    from placepacks import fetch
-    url = f"https://download.geofabrik.de/{regions.REGIONS[region_id]['geofabrik']}-latest.osm.pbf"
-    last = None
-    for candidate in fetch.geofabrik_candidates(url):
-        try:
-            _, date = fetch.download(candidate, target, pause=2)
-        except Exception as e:      # noqa: BLE001 - the next address
-            last = e
-            if fetch.not_found(e):
-                continue
-            raise
-        if not fetch.md5_ok(target, candidate):
-            raise SystemExit(f"{candidate}: the download does not match Geofabrik's checksum")
-        return date
-    raise SystemExit(f"{url}: not found ({last})")
+    """A state's OpenStreetMap extract: the shared copy the month's builds keep in the release "osm-extracts"
+    (placepacks/osm_store.py; checked by its SHA-256) when it is there, else from Geofabrik (its folder address
+    first, then the older flat one), checked against Geofabrik's .md5 file. Returns the extract's date from its
+    Last-Modified ("" if none)."""
+    from placepacks import osm_store
+    try:
+        _, date, _ = osm_store.get(regions.REGIONS[region_id]["geofabrik"], target)
+    except FileNotFoundError as e:
+        raise SystemExit(str(e)) from None
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+    return date
 
 
 def fetch_place_packs(region_id, folder):

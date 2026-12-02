@@ -14,7 +14,9 @@
 #   slice per region; the NAD (found from its data.transportation.gov metadata) is kept in the Actions cache between
 #   runs and downloaded again only when its blobId or rowsUpdatedAt changes. The city and state open-data sources
 #   (Socrata portals) and the federal ArcGIS layers (historic places, PAD-US, bridges, dams, airports, stations,
-#   parks) are fetched by each region's build job, by the region's box or one small grouped query per dataset. build: one job per region (ten at a time; inside a job four sources at a time, at
+#   parks) are fetched by each region's build job, by the region's box or one small grouped query per dataset.
+#   extracts: each Geofabrik extract the run needs, downloaded once and shared through the release "osm-extracts"
+#   (placepacks/osm_store.py). build: one job per region (ten at a time; inside a job four sources at a time, at
 #   most two against one host, each stopped at its time limit), core then extra, each merged with the region's
 #   previous pack (history is never rewritten); the TIGER history seed is made once per region and kept in the
 #   "seeds" release. publish: the new packs under dated names (core and extra in the "packs" release; names,
@@ -330,8 +332,37 @@ jobs:
           retention-days: 3
           if-no-files-found: ignore
 
+  # Each Geofabrik extract this run needs, downloaded ONCE (one at a time, politely, checked against Geofabrik's .md5)
+  # and kept in the release "osm-extracts" for every job that reads it: the regions' builds (a sub-region reads its
+  # parent's extract) and, a week later, the directions packs (placepacks/osm_store.py). Geofabrik stopped answering
+  # some runners on 2 December 2026 when each region's job downloaded its own copy. An extract this job could not get
+  # is asked from Geofabrik by its region's job, once.
+  extracts:
+    needs: plan
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.regions != '[]' }}
+    permissions:
+      contents: write   # the shared extracts are stored in, and replaced in, the release "osm-extracts"
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false   # this job pushes no commit: the token is not left in .git/config
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Download each extract once and keep it in the release "osm-extracts"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGIONS: ${{ needs.plan.outputs.regions }}
+        run: |
+          WORK="$PWD/extracts"
+          if [ -d /mnt ] && sudo mkdir -p /mnt/extracts && sudo chown "$(id -u):$(id -g)" /mnt/extracts; then WORK=/mnt/extracts; fi
+          paths=$(python -c "import json,os; print(' '.join(sorted({r['geofabrik'] for r in json.loads(os.environ['REGIONS'])})))")
+          python -m placepacks.osm_store fill $paths --dir "$WORK"
+
   build:
-    needs: [plan, prepare]
+    needs: [plan, prepare, extracts]
     permissions:
       contents: write   # the TIGER history seeds are stored in, and old ones deleted from, the "seeds" release
     if: ${{ always() && needs.plan.outputs.regions != '[]' && needs.plan.result == 'success' }}
@@ -354,12 +385,32 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           df -h /
+      # The national files (national-split is about 36 GB): a download that stops part way (as for about half the
+      # regions on 2 December 2026) is tried once more. A region whose national files still did not arrive is built
+      # without them: those sources are "not refreshed" and keep their places (placepacks/build.py).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        id: national-split
+        continue-on-error: true
+        with:
+          name: national-split
+          path: national-split
+      - name: Try the national files again
+        if: ${{ steps.national-split.outcome == 'failure' }}
+        run: rm -rf national-split && sleep 60
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        if: ${{ steps.national-split.outcome == 'failure' }}
         continue-on-error: true
         with:
           name: national-split
           path: national-split
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        id: national-whole
+        continue-on-error: true
+        with:
+          name: national-whole
+          path: national-whole
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        if: ${{ steps.national-whole.outcome == 'failure' }}
         continue-on-error: true
         with:
           name: national-whole

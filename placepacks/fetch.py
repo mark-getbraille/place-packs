@@ -152,6 +152,29 @@ def retryable(error):
     return isinstance(error, (urllib.error.URLError, ConnectionError, TimeoutError))
 
 
+RETRY_AFTER_MAX = 3600         # seconds: a longer Retry-After is not waited for (the source fails this month)
+
+
+def retry_after(error, now=None):
+    """The seconds a refusal's Retry-After header asks to wait (a number of seconds or an HTTP date), else 0. At most
+    RETRY_AFTER_MAX; a longer one is returned as it is, and download() then gives up instead of waiting."""
+    headers = getattr(error, "headers", None) or getattr(error, "hdrs", None)
+    text = (headers.get("Retry-After") if headers is not None else None) or ""
+    text = str(text).strip()
+    if not text:
+        return 0
+    if text.isdigit():
+        return int(text)
+    try:
+        when = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return 0
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return max(0, int((when - now).total_seconds()))
+
+
 def download(url, target, pause=0, waits=RETRY_WAITS, sleep=time.sleep, headers=None):
     """Download url to target (through a .partial file), trying a busy host again after each of waits. Returns
     (version, date). headers: extra request headers (an API key sent in a header, so it never appears in the address,
@@ -183,10 +206,12 @@ def download(url, target, pause=0, waits=RETRY_WAITS, sleep=time.sleep, headers=
                     raise ConnectionError("the download is not a complete zip file")
             break
         except Exception as e:  # noqa: BLE001 - tried again when it is temporary
-            if attempt >= len(waits) or not retryable(e) or not _time_for(waits[attempt]):
+            # The server's own Retry-After (a 429 or 503) is obeyed when it asks for longer than our wait.
+            wait = max(waits[attempt], retry_after(e)) if attempt < len(waits) else 0
+            if attempt >= len(waits) or not retryable(e) or wait > RETRY_AFTER_MAX or not _time_for(wait):
                 raise
-            print(f"  {url}: busy ({str(e)[:80]}); trying again in {waits[attempt]} s", flush=True)
-            sleep(waits[attempt])
+            print(f"  {url}: busy ({str(e)[:80]}); trying again in {wait} s", flush=True)
+            sleep(wait)
     os.replace(partial, target)
     if pause:
         time.sleep(pause)
@@ -1837,6 +1862,15 @@ def fetch_source(entry, region, values, work, national, fingerprint=False):
                 if n + 1 == len(candidates) or not not_found(e):
                     raise
     target = os.path.join(folder, f.get("file") or os.path.basename(urllib.parse.urlsplit(url).path))
+    if entry["id"] == "osm" and values.get("geofabrik"):
+        # The run's one shared copy of the extract (placepacks/osm_store.py: the extracts job downloaded it from
+        # Geofabrik once and checked it); only when it is not there is Geofabrik asked from this job.
+        from placepacks import osm_store
+        info = osm_store.Store().get(values["geofabrik"], target)
+        if info:
+            print(f"  osm: the shared copy of {values['geofabrik']} (stored {info.get('stored')})", flush=True)
+            out.update(ok=True, path=target, version=info.get("version", ""), date=info.get("date", ""))
+            return out
     for n, url in enumerate(candidates):
         try:
             version, date = download(url, target, pause)

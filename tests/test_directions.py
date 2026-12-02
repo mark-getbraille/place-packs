@@ -334,6 +334,8 @@ def test_the_workflow_is_monthly_read_only_and_publishes_in_one_job():
     jobs = flow["jobs"]
     assert "permissions" not in jobs["plan"] and "permissions" not in jobs["build"]
     assert jobs["publish"]["permissions"] == jobs["nad"]["permissions"] == {"contents": "write"}
+    # Each state's extract once, shared through the release "osm-extracts" (placepacks/osm_store.py).
+    assert jobs["extracts"]["permissions"] == {"contents": "write"} and "extracts" in jobs["build"]["needs"]
     assert jobs["build"]["strategy"]["max-parallel"] <= 4 and jobs["build"]["strategy"]["fail-fast"] is False
     text = open(path, encoding="utf-8").read()
     for job in jobs.values():

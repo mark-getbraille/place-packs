@@ -14,7 +14,9 @@
 # - nad: the National Address Database (about 8.5 GB) is read once per NAD release and split per state into the
 #   release "directions-inputs" (nad-<region>.csv.gz, then nad-version.txt last; not for download). The NAD zip
 #   comes from the Actions cache the place pack build keeps (key nad-*), else from data.transportation.gov.
-# - build: one job per state, at most two at a time (one Geofabrik download per job; Geofabrik's server stopped
+# - extracts: each state's Geofabrik extract once, shared through the release "osm-extracts" (placepacks/osm_store.py;
+#   usually already stored by the place pack build of the 2nd).
+# - build: one job per state, at most two at a time (the shared extract, else one Geofabrik download; Geofabrik's server stopped
 #   answering the runners when four ran beside the place pack build on 2 December 2026; polite pacing; the
 #   project's User-Agent on every request): the state's extract (checked against
 #   Geofabrik's .md5), the routing tiles (pyvalhalla), the place packs for the links (release "packs"), the address
@@ -147,9 +149,37 @@ jobs:
           printf '%s' "$VERSION" > nad-version.txt
           gh release upload directions-inputs nad-version.txt --repo "$REPO" --clobber
 
+  # Each state's Geofabrik extract, taken from the release "osm-extracts" when the month's place pack build already
+  # stored it (placepacks/osm_store.py), else downloaded ONCE here, one at a time, and stored for the build jobs and
+  # any rerun. The build jobs read the shared copy; only an extract this job could not get is asked from Geofabrik
+  # by its own job.
+  extracts:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: write   # the shared extracts are stored in, and replaced in, the release "osm-extracts"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false   # this job pushes no commit: the token is not left in .git/config
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Download each extract once and keep it in the release "osm-extracts"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: |
+          WORK="$PWD/extracts"
+          if sudo mkdir -p /mnt/extracts && sudo chown "$(id -u):$(id -g)" /mnt/extracts; then WORK=/mnt/extracts; fi
+          paths=$(python -c "import json,os; from placepacks.regions import REGIONS; print(' '.join(sorted({REGIONS[m['region']]['geofabrik'] for m in json.loads(os.environ['MATRIX'])})))")
+          python -m placepacks.osm_store fill $paths --dir "$WORK"
+
   build:
-    needs: [plan, nad]
-    # Also when nad was skipped (routing only) or failed (the stored slices are used).
+    needs: [plan, nad, extracts]
+    # Also when nad was skipped (routing only) or failed (the stored slices are used), or extracts failed (each job
+    # then asks Geofabrik for its own extract).
     if: ${{ always() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -181,8 +211,9 @@ jobs:
           DATE=$(date -u +%Y%m%d)
           mkdir -p "$WORK/out" dist
           set -o pipefail
-          # The extract, tried three times (a runner that cannot reach Geofabrik for a while, as Rhode Island's did on
-          # 2 December 2026); the job stops here when it never arrives.
+          # The extract: the shared copy in the release "osm-extracts" (the extracts job), else from Geofabrik, tried
+          # three times five minutes apart (a runner that cannot reach Geofabrik for a while, as Rhode Island's did on
+          # 2 December 2026); the job stops here when it never arrives (the state keeps its previous packs).
           for attempt in 1 2 3; do
             if osm_date=$(python -m placepacks.directions_build fetch-osm "$REGION" --out "$WORK/$REGION.osm.pbf" | tail -n 1); then break; fi
             if [ "$attempt" = 3 ]; then echo "The OpenStreetMap extract of $REGION could not be downloaded."; exit 1; fi

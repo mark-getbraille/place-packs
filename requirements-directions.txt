@@ -1,0 +1,4 @@
+# The directions and address search packs (.github/workflows/directions-packs.yml): everything the place packs need,
+# and the routing engine.
+-r requirements.txt
+pyvalhalla==3.9.3  # MIT: the Valhalla routing engine (valhalla_build_tiles makes the routing packs' tiles)

@@ -70,7 +70,8 @@ def gh(*args, method="GET", text=False):
         done = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if done.returncode == 0:
             return done.stdout if text else (json.loads(done.stdout) if done.stdout.strip() else {})
-        if "404" in done.stderr or attempt == 3:
+        print(f"  gh api {args[0][:120]}: {done.stderr.strip()[:300]}", flush=True)
+        if "404" in done.stderr or "403" in done.stderr or attempt == 3:
             raise RuntimeError(f"gh api {' '.join(args)}: {done.stderr.strip()[:300]}")
         time.sleep(20 * (attempt + 1))
     return None
@@ -91,7 +92,7 @@ def pages(path, key):
 class Guard:
     """The watch of one run (see the module docstring)."""
 
-    def __init__(self, repo, run, say=print):
+    def __init__(self, repo, run, say=lambda text: print(text, flush=True)):
         """repo: "owner/name"; run: the run id (digits)."""
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not re.fullmatch(r"\d+", str(run)):
             raise SystemExit("guard_run: a repository owner/name and a run id (digits) are needed")
@@ -178,7 +179,7 @@ def wait_for_no_pending(repo, say=print, minutes=180):
     return False
 
 
-def watch(repo, run, max_minutes, rebuild, say=print, summary=None):
+def watch(repo, run, max_minutes, rebuild, say=lambda text: print(text, flush=True), summary=None):
     """The watch (see the module docstring). Returns "done" when the run has ended (and the rebuild has been
     started), else "more" (this job's time is up; the next job of guard-run.yml goes on)."""
     g = Guard(repo, run, say)
@@ -190,6 +191,7 @@ def watch(repo, run, max_minutes, rebuild, say=print, summary=None):
         # The publish's state BEFORE this look: an artifact deleted after the publish began taking them is late.
         pub, taken = publish_state(jobs)
         now = g.look(jobs)
+        say(f"{time.strftime('%H:%M:%S')} {len(g.judged)} legs judged, damaged so far: {', '.join(g.damaged()) or 'none'}")
         if now and taken:
             if pub.get("status") == "completed":
                 say(f"Too late for {', '.join(now)}: the run had already published them; the rebuild below makes "

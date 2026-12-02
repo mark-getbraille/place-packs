@@ -22,6 +22,10 @@ on:
         description: "When the run has ended, build its damaged regions again with the fixed code"
         type: boolean
         default: true
+      minutes:
+        description: "Minutes each watch job runs before the next one goes on (at most 340)"
+        required: false
+        default: "340"
 
 permissions:
   contents: read
@@ -53,11 +57,15 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ inputs.run_id }}
           REBUILD: ${{ inputs.rebuild }}
+          MINUTES: ${{ inputs.minutes }}
+          PYTHONUNBUFFERED: "1"
         run: |
           case "$RUN_ID" in ''|*[!0-9]*) echo "Not a run id: $RUN_ID"; exit 1;; esac
+          case "$MINUTES" in ''|*[!0-9]*) MINUTES=340;; esac
+          if [ "$MINUTES" -gt 340 ]; then MINUTES=340; fi
           extra=""
           if [ "$REBUILD" = "true" ]; then extra="--rebuild"; fi
-          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes 340 $extra
+          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes "$MINUTES" $extra
 
   watch-2:
     needs: watch-1
@@ -83,11 +91,15 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ inputs.run_id }}
           REBUILD: ${{ inputs.rebuild }}
+          MINUTES: ${{ inputs.minutes }}
+          PYTHONUNBUFFERED: "1"
         run: |
           case "$RUN_ID" in ''|*[!0-9]*) echo "Not a run id: $RUN_ID"; exit 1;; esac
+          case "$MINUTES" in ''|*[!0-9]*) MINUTES=340;; esac
+          if [ "$MINUTES" -gt 340 ]; then MINUTES=340; fi
           extra=""
           if [ "$REBUILD" = "true" ]; then extra="--rebuild"; fi
-          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes 340 $extra
+          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes "$MINUTES" $extra
 
   watch-3:
     needs: watch-2
@@ -113,11 +125,15 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ inputs.run_id }}
           REBUILD: ${{ inputs.rebuild }}
+          MINUTES: ${{ inputs.minutes }}
+          PYTHONUNBUFFERED: "1"
         run: |
           case "$RUN_ID" in ''|*[!0-9]*) echo "Not a run id: $RUN_ID"; exit 1;; esac
+          case "$MINUTES" in ''|*[!0-9]*) MINUTES=340;; esac
+          if [ "$MINUTES" -gt 340 ]; then MINUTES=340; fi
           extra=""
           if [ "$REBUILD" = "true" ]; then extra="--rebuild"; fi
-          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes 340 $extra
+          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes "$MINUTES" $extra
 
   watch-4:
     needs: watch-3
@@ -143,11 +159,15 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ inputs.run_id }}
           REBUILD: ${{ inputs.rebuild }}
+          MINUTES: ${{ inputs.minutes }}
+          PYTHONUNBUFFERED: "1"
         run: |
           case "$RUN_ID" in ''|*[!0-9]*) echo "Not a run id: $RUN_ID"; exit 1;; esac
+          case "$MINUTES" in ''|*[!0-9]*) MINUTES=340;; esac
+          if [ "$MINUTES" -gt 340 ]; then MINUTES=340; fi
           extra=""
           if [ "$REBUILD" = "true" ]; then extra="--rebuild"; fi
-          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes 340 $extra
+          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes "$MINUTES" $extra
 
   watch-5:
     needs: watch-4
@@ -173,8 +193,12 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ inputs.run_id }}
           REBUILD: ${{ inputs.rebuild }}
+          MINUTES: ${{ inputs.minutes }}
+          PYTHONUNBUFFERED: "1"
         run: |
           case "$RUN_ID" in ''|*[!0-9]*) echo "Not a run id: $RUN_ID"; exit 1;; esac
+          case "$MINUTES" in ''|*[!0-9]*) MINUTES=340;; esac
+          if [ "$MINUTES" -gt 340 ]; then MINUTES=340; fi
           extra=""
           if [ "$REBUILD" = "true" ]; then extra="--rebuild"; fi
-          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes 340 $extra
+          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes "$MINUTES" $extra

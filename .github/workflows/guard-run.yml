@@ -1,0 +1,180 @@
+# Watch one run of "Build place packs" that was started before the fix for failed sources (December 2026) and keep
+# its damaged packs from being published (tools/guard_run.py): a region whose OpenStreetMap extract or national files
+# did not arrive had every place of those sources marked "ended last month" by the old code. Its pack artifact is
+# deleted before the run's publish job takes it, so the region keeps its previous packs; once the run has ended,
+# those regions are built again with the fixed code (build-packs.yml with just those regions and "force").
+# If the publish had already taken a damaged region's packs, the run is cancelled before it uploads packs.json (last)
+# and its packs are published again without them (build-packs.yml "publish_only" with "also_from_run").
+#
+# Started by hand only (Actions, "Guard a place pack run", Run workflow, with the run's id). A hosted job may run six
+# hours at most, so the watch is five jobs one after the other (about 28 hours); each stops when the run has ended.
+# Only the repository's own GITHUB_TOKEN, with actions: write (delete artifacts, cancel the run, start
+# build-packs.yml); no content of the repository is changed.
+name: Guard a place pack run
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "The id of the build-packs.yml run to watch (digits)"
+        required: true
+      rebuild:
+        description: "When the run has ended, build its damaged regions again with the fixed code"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guard-run-${{ inputs.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  watch-1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: write    # deletes the damaged regions' artifacts, may cancel the run, starts build-packs.yml
+    outputs:
+      result: ${{ steps.watch.outputs.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false   # this job pushes no commit: the token is not left in .git/config
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Watch the run
+        id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          case "$RUN_ID" in ''|*[!0-9]*) echo "Not a run id: $RUN_ID"; exit 1;; esac
+          extra=""
+          if [ "$REBUILD" = "true" ]; then extra="--rebuild"; fi
+          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes 340 $extra
+
+  watch-2:
+    needs: watch-1
+    if: ${{ needs.watch-1.outputs.result == 'more' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: write    # deletes the damaged regions' artifacts, may cancel the run, starts build-packs.yml
+    outputs:
+      result: ${{ steps.watch.outputs.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false   # this job pushes no commit: the token is not left in .git/config
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Watch the run
+        id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          case "$RUN_ID" in ''|*[!0-9]*) echo "Not a run id: $RUN_ID"; exit 1;; esac
+          extra=""
+          if [ "$REBUILD" = "true" ]; then extra="--rebuild"; fi
+          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes 340 $extra
+
+  watch-3:
+    needs: watch-2
+    if: ${{ needs.watch-2.outputs.result == 'more' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: write    # deletes the damaged regions' artifacts, may cancel the run, starts build-packs.yml
+    outputs:
+      result: ${{ steps.watch.outputs.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false   # this job pushes no commit: the token is not left in .git/config
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Watch the run
+        id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          case "$RUN_ID" in ''|*[!0-9]*) echo "Not a run id: $RUN_ID"; exit 1;; esac
+          extra=""
+          if [ "$REBUILD" = "true" ]; then extra="--rebuild"; fi
+          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes 340 $extra
+
+  watch-4:
+    needs: watch-3
+    if: ${{ needs.watch-3.outputs.result == 'more' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: write    # deletes the damaged regions' artifacts, may cancel the run, starts build-packs.yml
+    outputs:
+      result: ${{ steps.watch.outputs.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false   # this job pushes no commit: the token is not left in .git/config
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Watch the run
+        id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          case "$RUN_ID" in ''|*[!0-9]*) echo "Not a run id: $RUN_ID"; exit 1;; esac
+          extra=""
+          if [ "$REBUILD" = "true" ]; then extra="--rebuild"; fi
+          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes 340 $extra
+
+  watch-5:
+    needs: watch-4
+    if: ${{ needs.watch-4.outputs.result == 'more' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: write    # deletes the damaged regions' artifacts, may cancel the run, starts build-packs.yml
+    outputs:
+      result: ${{ steps.watch.outputs.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false   # this job pushes no commit: the token is not left in .git/config
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Watch the run
+        id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          case "$RUN_ID" in ''|*[!0-9]*) echo "Not a run id: $RUN_ID"; exit 1;; esac
+          extra=""
+          if [ "$REBUILD" = "true" ]; then extra="--rebuild"; fi
+          python tools/guard_run.py watch --run "$RUN_ID" --repo "$REPO" --max-minutes 340 $extra

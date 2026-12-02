@@ -68,7 +68,10 @@ last seen. Each monthly build is merged with the history published before:
 
 - a record still there continues;
 - a record that is renamed, closed or moved keeps its old row (closed at the last month it was seen);
-- the new name starts a new row.
+- the new name starts a new row;
+- a source that could not be downloaded that month (its server did not answer) is "not refreshed": its
+  records stay as they were, still current, and continue the next month. A failed download never makes
+  places look closed.
 
 So "Tony's Pizza" is still Tony's Pizza for a photo taken before it became "Sally's Ice Cream". A street renamed
 in 2015 is "Main St" for older photos. Rows are deleted only for a licence problem or a takedown request

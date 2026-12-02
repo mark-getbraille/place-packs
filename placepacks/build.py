@@ -4,8 +4,9 @@
         --previous previous/us-vermont.osmpack --out out/us-vermont.osmpack [--month 202611] [--only osm,nad]
 
 fetched.json (written by placepacks.fetch) says, for each source, the local file or folder and its version. A source
-that could not be fetched is left out of this month's data, but its history stays (the previous pack's rows are
-kept, closed at their last month). --month builds as of another month (seeding the history from a past release:
+that could not be fetched (or read) is left out of this month's data, and its rows and history stay as they were:
+its places that were current stay current (never "ended last month" because a download failed), and its status is
+"not refreshed" ("OpenStreetMap: not refreshed this month (could not download: ...)"). --month builds as of another month (seeding the history from a past release:
 the seed runs go oldest first, each one the --previous of the next). --only builds only some sources (seed runs).
 --part all builds every part's sources into one pack (a seed: the history of the address ranges and the extra).
 
@@ -193,9 +194,34 @@ def build(region_id, part, fetched, out, previous=None, month=None, only=None, c
                       "licence, listed in the sources table with its attribution.",
             "tool": "place-packs (github.com/mark-getbraille/place-packs)",
             "source_status": json.dumps(status, separators=(",", ":"))}
+    # A source not refreshed this month (not downloaded, skipped as unreachable, or not readable) keeps its rows and
+    # history as they were: its places stay current (writer.finish carry), and its status says so. Without an older
+    # pack there is nothing to keep, and the status stays "failed" or "skipped".
+    carry = {sid for sid, st in status.items() if st.get("status") != "ok"}
+    if previous and carry:
+        names = {e["id"]: e["name"] for e in cat["accepted"]}
+        for sid in carry:
+            status[sid] = not_refreshed(names.get(sid, sid), status[sid])
+        meta["source_status"] = json.dumps(status, separators=(",", ":"))
     counts = writer.finish(meta, previous=previous, removals=removal_list if removal_list is not None else removals(),
-                           keep=keep_for(region, part, cat))
+                           keep=keep_for(region, part, cat), carry=carry if previous else ())
+    for sid, n in sorted(writer.carried.items()):
+        print(f"  {sid}: not refreshed this month; its {n:,} current rows are kept as they were", flush=True)
     return {**meta, **{k: str(v) for k, v in counts.items()}}
+
+
+def not_refreshed(name, st):
+    """The status of a source left out this month whose older rows are kept current: "not refreshed", with the
+    reason in plain words ("OpenStreetMap: not refreshed this month (could not download: <error>)")."""
+    reason = str(st.get("reason") or "not fetched")
+    if st.get("status") == "skipped":
+        why = f"skipped: {reason}"
+    elif reason.startswith(("could not be read", "read, but")):
+        why = reason
+    else:
+        why = f"could not download: {reason}"
+    return {"status": "not refreshed", "reason": f"{name}: not refreshed this month ({why})",
+            "version": st.get("version", "")}
 
 
 def main(argv=None):

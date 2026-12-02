@@ -11,7 +11,12 @@ The history rule (README "History"):
   - a record that disappeared, or whose name, class or position changed, keeps its old row as it was: closed, its
     last month is the last build it was seen in;
   - a changed or new record gets a new row from this month;
-  - nothing is ever deleted, except the keys of removals (a licence problem or a takedown request; removals.json).
+  - nothing is ever deleted, except the keys of removals (a licence problem or a takedown request; removals.json);
+  - a source that was NOT refreshed this month (its download failed, its server was skipped as unreachable, or its
+    file could not be read: finish(carry=...)) says nothing about its places, so its rows that were current at the
+    last build stay current: their last month becomes this month, as if seen again. A fetch failure must never
+    look like "everything of that source closed last month" (the December 2026 build marked every OpenStreetMap
+    place of Colorado and Hawaii as ended when Geofabrik did not answer).
 Records are matched by the source's stable id (OpenStreetMap type and id, Overture's GERS id, Foursquare's id,
 GNIS feature id, Wikidata Q-id, ...) and, for a source without ids, by a key made from the position (4 decimals),
 the class and the source, with a second pass that matches the same name and class within about 5 metres.
@@ -139,6 +144,7 @@ class PackWriter:
         self.db.execute("CREATE TABLE address_cells (cell INTEGER PRIMARY KEY, streets TEXT, data BLOB)")
         self.db.execute("CREATE TABLE grid (level INTEGER, cell INTEGER, what TEXT, id INTEGER)")
         self.counts = {}
+        self.carried = {}               # finish(carry=...): {source id: rows kept current}
         self.bounds = [90.0, 180.0, -90.0, -180.0]
         self.sources = {}
         self._key_ids = None            # fill_details: {key: point id}, made at its first call
@@ -384,11 +390,13 @@ class PackWriter:
 
     # -- finishing
 
-    def finish(self, meta, previous=None, removals=(), keep=None, dedupe=True):
+    def finish(self, meta, previous=None, removals=(), keep=None, dedupe=True, carry=()):
         """Merge with the previous pack's history (previous: its path, a list of paths, or None for the first build;
         keep: a Keep, which of their rows to take), remove the keys of removals ([{"key", "reason", "date"}]), write
         the grid, the address cells, the sources and the meta table, and put the file in place. dedupe: False when
-        the rows are already a pack's (placepacks.combine). Returns the counts {table: rows}."""
+        the rows are already a pack's (placepacks.combine). carry: the ids of the sources not refreshed this month
+        (see the module docstring): their rows still current at the last build stay current. Returns the counts
+        {table: rows}; self.carried says how many rows of each carried source were kept current."""
         db = self.db
         # Only the first row of a key this month (a reader may give an object twice); two sources may share a key
         # (Wikidata's places and their filming-location notes), so each source keeps its own row.
@@ -399,12 +407,19 @@ class PackWriter:
         for path in ([previous] if isinstance(previous, str) else list(previous or [])):
             # Several older packs: a region's first build in new parts takes its history from the packs it had
             # before (the addresses from core and extra), a sub-region from its parent's (keep says which rows).
-            month_text = merge_history(db, path, self.month, keep)
+            month_text = merge_history(db, path, self.month, keep, carry, self.carried)
             previous_month = max(previous_month, month_text)
             prev = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-            builds += [int(b) for b in dict(prev.execute("SELECT key, value FROM meta").fetchall()).get(
-                "builds", month_text).split(",") if b.strip()]
+            prev_meta = dict(prev.execute("SELECT key, value FROM meta").fetchall())
+            builds += [int(b) for b in prev_meta.get("builds", month_text).split(",") if b.strip()]
             prev.close()
+            if carry and (keep is None or keep.clip is None):
+                # The kept rows of a source not refreshed may be all this pack has of a place: the pack's bounds
+                # take in the older pack's, so a lookup still opens it (a sub-region, keep, has its own box).
+                try:
+                    self._extend(*(float(v) for v in prev_meta.get("bounds", "").split(",")))
+                except (TypeError, ValueError):
+                    pass
         builds = sorted(set(builds) | {self.month})
         for r in removals:
             for table in TABLES:
@@ -560,11 +575,14 @@ def previous_addresses(prev):
     return rows
 
 
-def merge_history(db, previous, month, keep=None):
+def merge_history(db, previous, month, keep=None, carry=(), carried=None):
     """Merge the rows of the previous pack (path) into this month's rows in db (see the module docstring). keep: a
-    Keep (which old rows this pack takes: its own part's sources, its own area), None for all.
-    Returns the previous pack's month (text)."""
+    Keep (which old rows this pack takes: its own part's sources, its own area), None for all. carry: the ids of the
+    sources not refreshed this month: their old rows that were current at the previous build (last at or after its
+    month) get this month as their last month instead of being closed; carried ({source: rows}, optional) counts
+    them. Returns the previous pack's month (text)."""
     keep = keep or Keep()
+    carry = sorted(set(carry or ()))
     prev = sqlite3.connect(f"file:{previous}?mode=ro", uri=True)
     try:
         last_month = int(dict(prev.execute("SELECT key, value FROM meta").fetchall()).get("built_month", "0"))
@@ -625,8 +643,12 @@ def merge_history(db, previous, month, keep=None):
         else:
             note = "NULL"
         # Contact details are never copied from an older pack: they belong to this month's listing only.
+        # A source not refreshed this month (carry): its rows still current at the previous build stay current
+        # (last = this month); its rows that had already ended keep their own last month.
+        still = (f"CASE WHEN last >= {int(last_month)} AND source IN ({', '.join('?' * len(carry))}) THEN "
+                 f"{int(month)} ELSE last END" if carry else "last")
         picks = ", ".join(phrase if c == "type" else brand if c == "brand" else note if c == "note" else
-                          "NULL" if c == "contact" else c for c in columns)
+                          "NULL" if c == "contact" else still if c == "last" else c for c in columns)
         # Not an old row more than 180° wide that does not continue: a shape across 180° kept in every pack by its
         # world-wide box (the first full build; shapes.py now keeps only the parts in the region), not history.
         wide = (f" AND (maxlon - minlon) <= {180 * fmt.SCALE}" if "minlon" in columns else "")
@@ -638,8 +660,14 @@ def merge_history(db, previous, month, keep=None):
                                deterministic=True)
             wide += (" AND keep_box(minlat, minlon, maxlat, maxlon)" if "minlon" in columns else
                      " AND keep_box(lat, lon, lat, lon)")
-        db.execute(f"INSERT INTO {table} ({cols}) SELECT {picks} FROM {old} WHERE id NOT IN (SELECT pid FROM m)"
-                   + wide, sorted(keep.drop_sources))
+        where = f" FROM {old} WHERE id NOT IN (SELECT pid FROM m)" + wide
+        if carry and carried is not None:
+            for source, n in db.execute(f"SELECT source, COUNT(*){where} AND last >= ? AND source IN "
+                                        f"({', '.join('?' * len(carry))}) GROUP BY source",
+                                        [*sorted(keep.drop_sources), last_month, *carry]).fetchall():
+                carried[source] = carried.get(source, 0) + n
+        db.execute(f"INSERT INTO {table} ({cols}) SELECT {picks}{where}",
+                   ([*carry] if carry else []) + sorted(keep.drop_sources))
         db.execute("DROP TABLE m")
     db.execute("DROP TABLE temp.old_addr")
     for table in TABLES:

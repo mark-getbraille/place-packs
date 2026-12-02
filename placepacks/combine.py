@@ -39,6 +39,14 @@ def combine(region_id, part, paths, out):
     writer = PackWriter(out)
     db = writer.db
     metas, statuses, months = [], {}, []
+    # The combined pack's month is its newest child's. A child not rebuilt this month (taken from the release) said
+    # nothing new about its places: its rows still current at its own build stay current in the combined pack (their
+    # last month becomes the newest month), never "ended" because only a sibling was rebuilt.
+    newest = 0
+    for path in paths:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        newest = max(newest, int(dict(con.execute("SELECT key, value FROM meta")).get("built_month", "0") or 0))
+        con.close()
     for i, path in enumerate(paths):
         alias = f"c{i}"
         db.execute("ATTACH DATABASE ? AS " + alias, (path,))
@@ -46,6 +54,9 @@ def combine(region_id, part, paths, out):
         meta = dict(db.execute(f"SELECT key, value FROM {alias}.meta"))
         metas.append(meta)
         months.append(int(meta.get("built_month", "0") or 0))
+        own = months[-1]
+        # (see "newest" above: the rows of an older child that were current at its build stay current)
+        still = f"CASE WHEN o.last >= {own} THEN {newest} ELSE o.last END" if 0 < own < newest else "o.last"
         for table in ROW_TABLES:
             if table not in have:
                 continue
@@ -53,7 +64,9 @@ def combine(region_id, part, paths, out):
             theirs = set(_columns(db, alias, table))
             picks = []
             for c in mine:
-                if c in theirs:
+                if c == "last" and c in theirs:
+                    picks.append(still)
+                elif c in theirs:
                     picks.append(f"o.{c}")
                 elif c == "type" and {"types", TYPES[table]} <= have:
                     picks.append(f"(SELECT t.name FROM {alias}.{TYPES[table]} l JOIN {alias}.types t ON t.id = "
@@ -75,7 +88,9 @@ def combine(region_id, part, paths, out):
         if "address_cells" in have:
             con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
             db.executemany("INSERT INTO addr (key, source, name, cls, street, city, lat, lon, first, last) VALUES "
-                           "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", previous_addresses(con))
+                           "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           [r[:9] + ((newest if 0 < own < newest and r[9] is not None and r[9] >= own else r[9]),)
+                            for r in previous_addresses(con)])
             con.close()
         if "sources" in have:
             names = _columns(db, alias, "sources")

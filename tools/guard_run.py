@@ -77,6 +77,17 @@ def gh(*args, method="GET", text=False):
     return None
 
 
+def job_log(repo, job_id, opener=None):
+    """A job's log as text, straight from the REST API (gh refuses to print logs: they hold terminal colour codes).
+    The token goes only to api.github.com, not on to the log storage the answer redirects to."""
+    import urllib.request
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo}/actions/jobs/{int(job_id)}/logs",
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "place-packs-guard/1"})
+    req.add_unredirected_header("Authorization", f"Bearer {os.environ.get('GH_TOKEN', '')}")
+    with (opener or urllib.request.urlopen)(req, timeout=300) as r:
+        return r.read().decode("utf-8", "replace")
+
+
 def pages(path, key):
     """Every item of a paged list (jobs, artifacts)."""
     out, page = [], 1
@@ -121,8 +132,8 @@ class Guard:
                 self.judged[region] = []        # no artifact: the publish keeps the region's previous pack
                 continue
             try:
-                log = gh(f"repos/{self.repo}/actions/jobs/{job['id']}/logs", text=True)
-            except RuntimeError as e:
+                log = job_log(self.repo, job["id"])
+            except (OSError, RuntimeError) as e:
                 self.say(f"{region}: its log is not readable yet ({e}); asked again next time")
                 continue
             self.judged[region] = judge(log)

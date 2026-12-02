@@ -24,7 +24,7 @@
         are printed to keep.txt beside it, so the publish job can delete files no list names.
 
 Every download is made by the workflow with this project's User-Agent, one Geofabrik extract per build job and at
-most four jobs at once (Geofabrik's own guidance for its download server); nothing here fetches from the internet.
+most two jobs at once (Geofabrik's own guidance for its download server); nothing here fetches from the internet.
 """
 
 import argparse

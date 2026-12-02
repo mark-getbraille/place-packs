@@ -14,8 +14,9 @@
 # - nad: the National Address Database (about 8.5 GB) is read once per NAD release and split per state into the
 #   release "directions-inputs" (nad-<region>.csv.gz, then nad-version.txt last; not for download). The NAD zip
 #   comes from the Actions cache the place pack build keeps (key nad-*), else from data.transportation.gov.
-# - build: one job per state, at most four at a time (one Geofabrik download per job, as Geofabrik asks of
-#   automatic downloads; the project's User-Agent on every request): the state's extract (checked against
+# - build: one job per state, at most two at a time (one Geofabrik download per job; Geofabrik's server stopped
+#   answering the runners when four ran beside the place pack build on 2 December 2026; polite pacing; the
+#   project's User-Agent on every request): the state's extract (checked against
 #   Geofabrik's .md5), the routing tiles (pyvalhalla), the place packs for the links (release "packs"), the address
 #   book; each pack compressed into parts under 2 GB with their SHA-256 (directions_build package).
 # - publish: the only job that writes the packs (contents: write). The new parts go to the release "directions"
@@ -154,7 +155,7 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:

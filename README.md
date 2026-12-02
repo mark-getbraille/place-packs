@@ -554,7 +554,7 @@ the parts one after another, unpacks them into one file and checks every checksu
 week at most. The sizes of each month's packs are in the workflow run's summary.
 
 How they are built: the NAD (about 8.5 GB) is read once per NAD release and split per state into the release
-`directions-inputs` (for the build only); then one job per state, four at a time: the state's Geofabrik extract
+`directions-inputs` (for the build only); then one job per state, two at a time: the state's Geofabrik extract
 (one download per job, checked against Geofabrik's .md5), Valhalla's tiles (`valhalla_build_tiles`), the state's
 place packs from the release `packs` (for the links), the address book, and the packaging. A state whose build fails
 keeps its previous packs. To build one state yourself (`pip install -r requirements-directions.txt`):

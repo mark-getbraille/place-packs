@@ -179,7 +179,14 @@ jobs:
           if ! (sudo mkdir -p "$WORK" && sudo chown "$(id -u):$(id -g)" "$WORK"); then WORK="$PWD/work"; fi
           DATE=$(date -u +%Y%m%d)
           mkdir -p "$WORK/out" dist
-          osm_date=$(python -m placepacks.directions_build fetch-osm "$REGION" --out "$WORK/$REGION.osm.pbf" | tail -n 1)
+          set -o pipefail
+          # The extract, tried three times (a runner that cannot reach Geofabrik for a while, as Rhode Island's did on
+          # 2 December 2026); the job stops here when it never arrives.
+          for attempt in 1 2 3; do
+            if osm_date=$(python -m placepacks.directions_build fetch-osm "$REGION" --out "$WORK/$REGION.osm.pbf" | tail -n 1); then break; fi
+            if [ "$attempt" = 3 ]; then echo "The OpenStreetMap extract of $REGION could not be downloaded."; exit 1; fi
+            sleep 300
+          done
           if [ "$ROUTING" = "yes" ]; then
             python -m placepacks.directions_build routing "$REGION" --pbf "$WORK/$REGION.osm.pbf" --out "$WORK/out"
             python -c "import json,sys; c=json.load(open(sys.argv[1])); json.dump({'osm_date': sys.argv[2], 'engine': 'valhalla ' + __import__('valhalla').__version__, 'counts': c}, open(sys.argv[3], 'w'))" "$WORK/out/$REGION-routing-counts.json" "$osm_date" "$WORK/routing-extra.json"

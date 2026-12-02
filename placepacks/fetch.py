@@ -71,7 +71,11 @@ per local authority, turned into one CSV by "xml_records"), or only the newest o
 expression whose first group is the year, for the NCES and IMLS files renamed every year). A downloaded .zip whose
 offsets are shifted (the Newberry atlas) is repaired (repair_zip).
 Every request names the project in its User-Agent and waits the source's "pause" seconds before the next one; a
-busy or rate-limited host (429, 5xx, "ServerBusy") is tried again after 30, 60, 120 and 240 seconds (download).
+busy or rate-limited host (429, 5xx, "ServerBusy") is tried again after 30, 60, 120 and 240 seconds (download),
+but never past the source's own time limit: it then ends with the server's error. A source or server that did not
+answer (a timeout, a 502/503/504, a refused connection) is not asked again later in the same run (Strikes): it is
+"skipped (not checked: ...)". The plan (--fingerprint-all) shares that memory across all regions and has an overall
+time budget; a source it could not check does not count as changed, so its region keeps its published pack.
 Release names that change ("latest" in the settings) are found from the publisher's own listing (s3_latest:
 Overture's and Foursquare's buckets; the NAD from its Socrata metadata, with the old S3 bucket as a fallback). An
 interrupted download continues where it stopped (a Range request) when the host allows it. Every source ends
@@ -106,8 +110,21 @@ USER_AGENT = "place-packs-builder/1 (+https://github.com/mark-getbraille/place-p
 FAILED = "_not_downloaded.txt"      # national/<id>/: why the prepare job could not download a source
 
 
+# The moment this source's process stops trying (time.time(); None: no limit, as in the prepare job). Set by _child
+# a little before the source's own time limit, so a busy or unreachable server ends with its real error ("failed
+# (HTTP Error 504 ...)") instead of being killed, and no single request waits past it.
+_GIVE_UP_AT = None
+
+
+def _time_for(wait):
+    """True when there is still time to wait `wait` seconds and try again (always, without a give-up time)."""
+    return _GIVE_UP_AT is None or time.time() + wait + 10 < _GIVE_UP_AT
+
+
 def request(url, method="GET", data=None, headers=None, timeout=300):
-    """Open a request with the project's User-Agent."""
+    """Open a request with the project's User-Agent (its timeout never runs past the source's give-up time)."""
+    if _GIVE_UP_AT is not None:
+        timeout = max(10, min(timeout, _GIVE_UP_AT - time.time()))
     req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": USER_AGENT,
                                                                          **(headers or {})})
     return urllib.request.urlopen(req, timeout=timeout)
@@ -166,7 +183,7 @@ def download(url, target, pause=0, waits=RETRY_WAITS, sleep=time.sleep, headers=
                     raise ConnectionError("the download is not a complete zip file")
             break
         except Exception as e:  # noqa: BLE001 - tried again when it is temporary
-            if attempt >= len(waits) or not retryable(e):
+            if attempt >= len(waits) or not retryable(e) or not _time_for(waits[attempt]):
                 raise
             print(f"  {url}: busy ({str(e)[:80]}); trying again in {waits[attempt]} s", flush=True)
             sleep(waits[attempt])
@@ -675,7 +692,7 @@ def post_json(url, params, waits=RETRY_WAITS, sleep=time.sleep, pause=0):
                 answer = json.loads(r.read().decode("utf-8"))
             break
         except Exception as e:  # noqa: BLE001 - tried again when it is temporary
-            if attempt >= len(waits) or not retryable(e):
+            if attempt >= len(waits) or not retryable(e) or not _time_for(waits[attempt]):
                 raise
             print(f"  {url}: busy ({str(e)[:80]}); trying again in {waits[attempt]} s", flush=True)
             sleep(waits[attempt])
@@ -750,6 +767,8 @@ def arcgis_ids(url, query, box, sleep, source, depth=0):
             if not arcgis_busy(e):
                 raise
             error = e
+            if not _time_for(ARCGIS_WAITS[attempt]):
+                raise                       # the source's time is spent: it ends with this error
             if box is not None and depth < 3:
                 break                       # a box can be cut: quarters at once rather than waiting
             print(f"  {source}: the id query was refused ({str(e)[:60]}); again in {ARCGIS_WAITS[attempt]} s",
@@ -858,6 +877,8 @@ def fetch_arcgis(entry, region, folder, fingerprint, sleep=time.sleep):
                         skipped.append(chunk[0])
                         return []
                     raise
+                if not _time_for(ARCGIS_WAITS[min(tries, len(ARCGIS_WAITS) - 1)]):
+                    raise                   # the source's time is spent: it ends with this error
             print(f"  {entry['id']}: the server refused {len(chunk)} records ({why}); trying again in "
                   f"{ARCGIS_WAITS[min(tries, len(ARCGIS_WAITS) - 1)]} s with fewer and simpler", flush=True)
             sleep(ARCGIS_WAITS[min(tries, len(ARCGIS_WAITS) - 1)])
@@ -1910,6 +1931,7 @@ HOST_LIMITS = {"query.wikidata.org": 1, "overpass-api.de": 1, "overpass-api.open
                "download.geofabrik.de": 1}
 TIME_LIMIT_MIN = 20              # minutes a source may take (its "time_limit_min" in sources.json)
 FINGERPRINT_LIMIT_MIN = 5        # minutes for a fingerprint (the plan job only asks versions)
+PLAN_BUDGET_MIN = 140            # minutes for the plan's checks of every region (its job's limit is 180)
 
 
 def host_of(entry, values=None):
@@ -1946,8 +1968,12 @@ def _fetch_one(entry, region, cat, work, national, fingerprint):
 
 
 def _child(queue, entry, region, cat, work, national, fingerprint):
-    """The body of a source's process: its result goes back through the queue."""
+    """The body of a source's process: its result goes back through the queue. Its retries stop a little before its
+    time limit (_GIVE_UP_AT), so it ends with the server's own error."""
+    global _GIVE_UP_AT
     t = time.time()
+    limit = _limit_seconds(entry, fingerprint)
+    _GIVE_UP_AT = t + max(limit / 2, limit - 30)
     got = _fetch_one(entry, region, cat, work, national, fingerprint)
     got["seconds"] = round(time.time() - t, 1)
     queue.put((entry["id"], got))
@@ -1961,14 +1987,62 @@ def _too_long(entry, seconds):
             "seconds": seconds}
 
 
+# A server that cannot be reached from the build machines (Canada's map servers time out from GitHub's runners)
+# must not use up the whole run: one source per region would wait its full time limit, region after region.
+UNREACHABLE = re.compile(r"timed out|time-out|timeout|took longer|HTTP Error 50[234]|Connection refused|"
+                         r"Connection reset|Network is unreachable|No route to host|Name or service not known|"
+                         r"Temporary failure in name resolution|Remote end closed", re.I)
+SOURCE_STRIKES = 2               # a source not answering this many times in a row is not asked again in the run
+HOST_STRIKES = 3                 # nor, after this many such failures in a row, any other source of its server
+
+
+class Strikes:
+    """The sources and servers that did not answer during one run (fetch_region; the plan shares one object across
+    all regions). A failure that looks like a server not answering (UNREACHABLE: a timeout, a 502/503/504, a refused
+    or dropped connection) counts against the source and, unless it only took too long, its server; an answer
+    clears them. A source or server with too many failures in a row is not asked again in this run: skip() says
+    why, and the source counts as "not checked" (its region is not rebuilt for it; the build leaves it out this
+    month and keeps its history)."""
+
+    def __init__(self):
+        self.sources, self.hosts = {}, {}
+
+    def record(self, entry, host, got):
+        """Count one result."""
+        if got.get("ok"):
+            self.sources.pop(entry["id"], None)
+            self.hosts.pop(host, None)
+            return
+        if got.get("status") == "skipped":
+            return
+        why = str(got.get("reason") or got.get("error") or "")
+        if not UNREACHABLE.search(why):
+            return
+        self.sources[entry["id"]] = self.sources.get(entry["id"], 0) + 1
+        if "took longer" not in why and host:
+            self.hosts[host] = self.hosts.get(host, 0) + 1
+
+    def skip(self, entry, host):
+        """Why this source is not asked (its server or itself did not answer before), or ""."""
+        if host and self.hosts.get(host, 0) >= HOST_STRIKES:
+            return f"not checked: its server ({host}) did not answer earlier in this run"
+        if self.sources.get(entry["id"], 0) >= SOURCE_STRIKES:
+            return f"not checked: it did not answer {self.sources[entry['id']]} times earlier in this run"
+        return ""
+
+
 def run_with_limit(entry, region, cat, work, national, fingerprint=False):
     """One source in its own process, stopped after its time limit. Returns its result."""
     return next(got for _, got in run_parallel([entry], region, cat, work, national, fingerprint, 1))
 
 
-def run_parallel(entries, region, cat, work, national, fingerprint=False, workers=FETCH_WORKERS):
+def run_parallel(entries, region, cat, work, national, fingerprint=False, workers=FETCH_WORKERS, strikes=None,
+                 deadline=None):
     """Fetch entries, workers at a time, each in a forked process with its time limit; at most HOST_LIMIT (or
-    HOST_LIMITS[host]) at once against one host. Yields (entry, result) as each one ends."""
+    HOST_LIMITS[host]) at once against one host. Yields (entry, result) as each one ends. strikes (Strikes): a
+    source or server that did not answer before is not asked again ("skipped", "not checked: ..."); deadline
+    (time.time()): a source not started by then is not started at all (the plan's overall budget)."""
+    strikes = strikes if strikes is not None else Strikes()
     import multiprocessing
     import queue as queue_module
     ctx = multiprocessing.get_context("fork")
@@ -1986,6 +2060,12 @@ def run_parallel(entries, region, cat, work, national, fingerprint=False, worker
             if len(running) >= max(1, workers):
                 break
             host = host_of(entry, values)
+            why = strikes.skip(entry, host) or ("not checked: the run's time budget was spent"
+                                                if deadline is not None and time.time() > deadline else "")
+            if why:
+                waiting.remove(entry)
+                yield entry, {"ok": False, "version": "", "path": "", "status": "skipped", "reason": why}
+                continue
             if busy.get(host, 0) >= HOST_LIMITS.get(host, HOST_LIMIT):
                 continue
             proc = ctx.Process(target=_child, args=(results, entry, region, cat, work, national, fingerprint),
@@ -1999,25 +2079,30 @@ def run_parallel(entries, region, cat, work, national, fingerprint=False, worker
         except queue_module.Empty:
             sid, got = None, None
         if sid is not None and sid in running:
-            entry, proc, _, _ = running.pop(sid)
+            entry, proc, _, host = running.pop(sid)
             proc.join(5)
+            strikes.record(entry, host, got)
             yield by_id[sid], got
         now = time.time()
-        for sid, (entry, proc, started, _) in list(running.items()):
+        for sid, (entry, proc, started, host) in list(running.items()):
             limit = _limit_seconds(entry, fingerprint)
             if now - started > limit:
                 proc.kill()
                 proc.join(5)
                 running.pop(sid)
-                yield entry, _too_long(entry, limit)
+                got = _too_long(entry, limit)
+                strikes.record(entry, host, got)
+                yield entry, got
             elif not proc.is_alive() and proc.exitcode not in (None, 0):
                 running.pop(sid)
                 yield entry, {"ok": False, "version": "", "path": "", "status": "failed",
                               "reason": f"its process stopped (exit code {proc.exitcode})"}
 
 
-def fetch_region(region_id, work, parts=fmt.PARTS, national=None, fingerprint=False, cat=None, only=None):
-    """Fetch every source of a region's parts. Returns the fetched dict (also written to work/fetched.json)."""
+def fetch_region(region_id, work, parts=fmt.PARTS, national=None, fingerprint=False, cat=None, only=None,
+                 strikes=None, deadline=None):
+    """Fetch every source of a region's parts. Returns the fetched dict (also written to work/fetched.json).
+    strikes and deadline: see run_parallel (the plan passes one Strikes for all regions and its overall budget)."""
     cat = cat or catalogue.load()
     region = dict(catalogue.regions()[region_id])
     os.makedirs(work, exist_ok=True)
@@ -2058,7 +2143,7 @@ def fetch_region(region_id, work, parts=fmt.PARTS, national=None, fingerprint=Fa
     # reported, and the build goes on), never more than HOST_LIMIT at once against the same host.
     rest = [e for e in entries if e["id"] != "osm"]
     workers = int(os.environ.get("PLACEPACKS_FETCH_WORKERS", FETCH_WORKERS))
-    for entry, got in run_parallel(rest, region, cat, work, national, fingerprint, workers):
+    for entry, got in run_parallel(rest, region, cat, work, national, fingerprint, workers, strikes, deadline):
         finish(entry, got)
     for sid, other in reuse.items():
         result[sid] = dict(result.get(other) or {"ok": False, "status": "skipped", "reason": f"{other} was not fetched"})
@@ -2368,8 +2453,24 @@ def main(argv=None):
         from placepacks.regions import expand, leaves
         # The regions packs are made for: a parent typed (England, Texas) is its children.
         ids = [c for r in a.fingerprint_all.replace(",", " ").split() for c in expand(r)] or leaves()
-        prints = {r: fingerprint(fetch_region(r, os.path.join("work", r), fmt.PARTS, a.national, True))
-                  for r in ids}
+        # One slow or unreachable server must not use up the plan job: a source or server that did not answer is
+        # not asked again in later regions (Strikes), and after the budget (PLACEPACKS_PLAN_BUDGET_MIN) the sources
+        # not yet asked are not asked at all. A source not checked is left out of its region's fingerprint, so it
+        # does not count as changed (manifest.changed): the region keeps its published pack unless another source
+        # changed.
+        strikes = Strikes()
+        deadline = time.time() + 60 * float(os.environ.get("PLACEPACKS_PLAN_BUDGET_MIN", PLAN_BUDGET_MIN))
+        prints, unchecked = {}, {}
+        for r in ids:
+            got = fetch_region(r, os.path.join("work", r), fmt.PARTS, a.national, True, strikes=strikes,
+                               deadline=deadline)
+            prints[r] = fingerprint(got)
+            for sid, v in got.items():
+                if isinstance(v, dict) and not v.get("ok") and str(v.get("reason", "")).startswith("not checked"):
+                    unchecked.setdefault(v["reason"], []).append(f"{r}/{sid}")
+        for why, which in sorted(unchecked.items()):
+            print(f"{len(which)} sources {why}: {', '.join(which[:20])}{' ...' if len(which) > 20 else ''}",
+                  flush=True)
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump(prints, f, indent=1)
         return 0

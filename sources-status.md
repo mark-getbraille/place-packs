@@ -1490,7 +1490,7 @@ Sizes in MB. A program downloads core and extra; businesses and addresses only w
 
 ## Sources of each pack
 
-Each source of the last build of each pack: ok (with its rows), skipped (why) or failed (why).
+Each source of the last build of each pack: ok (with its rows), skipped (why) or failed (why). A source whose server did not answer is "skipped (not checked: ...)" or failed with the server's error; it is left out for that month and its history is kept, and it does not count as changed in the monthly check, so its region keeps its published pack.
 
 | Pack | Source | Status | Rows or reason |
 |---|---|---|---|

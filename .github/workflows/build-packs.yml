@@ -85,7 +85,9 @@ env:
 jobs:
   plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # The checks stop starting new sources after 140 minutes (placepacks.fetch PLAN_BUDGET_MIN); a source or server
+    # that does not answer is not asked again in later regions, and a source not checked does not count as changed.
+    timeout-minutes: 180
     outputs:
       regions: ${{ steps.plan.outputs.regions }}
     steps:

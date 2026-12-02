@@ -36,7 +36,10 @@ def status(manifest, today=None):
         lines.append(f"| {key} | {month_label(built)} | {e.get('size', 0) / 1e6:.1f} | "
                      f"{month_label(start)} | {', '.join(sorted(e.get('sources', {})))} |")
     lines += ["", "## Sources of each pack", "",
-              "Each source of the last build of each pack: ok (with its rows), skipped (why) or failed (why).", "",
+              "Each source of the last build of each pack: ok (with its rows), skipped (why) or failed (why). A "
+              "source whose server did not answer is \"skipped (not checked: ...)\" or failed with the server's "
+              "error; it is left out for that month and its history is kept, and it does not count as changed in "
+              "the monthly check, so its region keeps its published pack.", "",
               "| Pack | Source | Status | Rows or reason |", "|---|---|---|---|"]
     for key, e in sorted(packs.items()):
         for sid, st in sorted((e.get("status") or {}).items()):

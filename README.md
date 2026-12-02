@@ -275,7 +275,13 @@ files up to 2 GB each with no total limit. A user downloads only the regions the
 
 - **When it runs:**
   - **Monthly:** on the 2nd of each month at 04:17 UTC. It rebuilds only the regions whose sources changed, judged
-    by their ETags, Last-Modified dates and release names recorded in `packs.json`.
+    by their ETags, Last-Modified dates and release names recorded in `packs.json`. A server that does not answer
+    from GitHub's machines (a timeout, a 502/503/504, a refused connection) cannot sink the run: each source stops
+    trying a little before its time limit (5 minutes for this check, 20 for a download), a source or server that did
+    not answer is not asked again for the later regions ("not checked"), and the check stops starting new sources
+    after 140 minutes (the job's limit is 180). A source not checked does not count as changed, so its region keeps
+    its published pack unless another source changed; in a region's build it is left out for the month, its history
+    kept.
   - **By hand:** Actions, "Build place packs", Run workflow. Inputs:
     - `regions`: for example `us-vermont fr-ile-de-france`; empty means all;
     - `force`: rebuild even when nothing changed;

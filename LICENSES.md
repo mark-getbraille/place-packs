@@ -197,3 +197,14 @@ licence texts in `LICENSES/`; they cover the packs of the `packs-detail-YYYYMMDD
 
 `removals.json` lists records removed for a licence problem or a takedown request. Nothing else is ever deleted from
 the history.
+
+## Directions and address search packs
+
+The routing packs (`*-routing.tar`, release `directions`) are databases derived from OpenStreetMap: the street
+network as the Valhalla engine's tiles. They are offered under the **ODbL 1.0**, © OpenStreetMap contributors, and
+can be rebuilt from the Geofabrik extract with this repository's code (`placepacks/directions_build.py`). The
+address books (`*.addrbook`) are collective databases like the place packs: their OpenStreetMap rows (`sources`
+holding `osm`) under the ODbL 1.0, their National Address Database rows a US government work in the public domain
+("Not for use as a mailing list", as USDOT asks). A row both sources give is in both layers. The Valhalla routing
+engine (MIT, github.com/valhalla/valhalla, through the `pyvalhalla` package) makes and reads the tiles; none of its
+code is in this repository.

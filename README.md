@@ -518,6 +518,58 @@ python -m placepacks.build us-rhode-island --part businesses --inputs work/us-rh
 Some sources need a file put in `inputs/` by hand: their downloads need an account or change address. `SOURCES.md`
 says which.
 
+## Directions and address search packs
+
+Since December 2026, two more kinds of pack per US state (and DC and Puerto Rico), for offline turn-by-turn
+directions and for finding any street address. They are built by
+[.github/workflows/directions-packs.yml](.github/workflows/directions-packs.yml) ("Directions and address search
+packs") on the 9th of each month, a week after the place packs, and published in the release `directions` with
+their list `directions.json`. They sit beside the place packs: nothing in them repeats what the place packs hold.
+
+- **Routing packs** (`us-vermont-routing.tar`): the state's OpenStreetMap street network as the tiles of the
+  [Valhalla](https://github.com/valhalla/valhalla) routing engine (MIT), in one file the engine reads as it is.
+  Walking uses sidewalks, footpaths, steps and crossings where they are mapped and never motorways; driving respects
+  one-way streets and turn restrictions. `placepacks.directions.Router(folder).route(start, goal, mode="walk")`
+  gives the steps in plain words ("Turn left onto Main Street. Walk about 400 feet.") with the total distance and
+  time; on a walk, each crossing on the way is said with what the navigation part knows of it ("Crossing Main
+  Street: a crossing with traffic signals, an audible pedestrian signal, a push button, tactile paving and lowered
+  curbs."). It needs the Python package `pyvalhalla` (MIT, wheels for Windows, Linux and macOS). Without a routing
+  pack, a short walk still comes from the navigation part (`placepacks.route`). Directions work within one state at
+  a time.
+- **Address books** (`us-vermont.addrbook`): every street address of the state, from the USDOT National Address
+  Database (public domain) and OpenStreetMap's `addr:*` tags (ODbL): house number, street, unit, city, ZIP and
+  position, nothing else. The two sources' rows for one address (the same house number, street, unit and ZIP within
+  60 m, or 30 m when one has no ZIP) are merged into one row that says which sources agree. Named places are linked
+  by key only (a small table: address id, place key, "address" or "likely"): a place whose own OpenStreetMap
+  address tags give the address is linked for sure; a place of the core, extra or businesses packs without an
+  address takes the nearest address within 40 m (on its own street when the source gives one), said as "probably".
+  `placepacks.addressbook.search("123 Main St Apt 4, Springfield, RI 02903", books)` finds an address,
+  `nearest(lat, lon, books)` the address at a position, `place_names(address, packs)` the places there ("123 Main
+  St is Made-up Pharmacy"; every shop of a mall or office building at one address), and
+  `find_place_address("Made-up Pharmacy on Main Street", packs, books)` the address of a place.
+
+Each pack is gzip-compressed and published in parts under 2 GB (GitHub's limit per file), with each part's size and
+SHA-256 and the whole file's in `directions.json`; `placepacks.directions.download(region, kind, folder)` downloads
+the parts one after another, unpacks them into one file and checks every checksum. A program reads the list once a
+week at most. The sizes of each month's packs are in the workflow run's summary.
+
+How they are built: the NAD (about 8.5 GB) is read once per NAD release and split per state into the release
+`directions-inputs` (for the build only); then one job per state, four at a time: the state's Geofabrik extract
+(one download per job, checked against Geofabrik's .md5), Valhalla's tiles (`valhalla_build_tiles`), the state's
+place packs from the release `packs` (for the links), the address book, and the packaging. A state whose build fails
+keeps its previous packs. To build one state yourself (`pip install -r requirements-directions.txt`):
+
+```
+python -m placepacks.directions_build fetch-osm us-rhode-island --out ri.osm.pbf
+python -m placepacks.directions_build routing us-rhode-island --pbf ri.osm.pbf --out work
+python -m placepacks.directions_build addresses us-rhode-island --pbf ri.osm.pbf --nad nad-split --packs packs --out work
+```
+
+Licences: a routing pack is a database derived from OpenStreetMap (ODbL 1.0, © OpenStreetMap contributors); an
+address book is a collective database of its OpenStreetMap rows (ODbL 1.0) and its NAD rows (a US government work;
+"Not for use as a mailing list"). Valhalla is MIT; it is used to make and read the tiles, and none of its code is in
+this repository.
+
 ## Licences
 
 The code is under the MIT licence. Each pack is a collective database:

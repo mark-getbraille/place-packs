@@ -471,3 +471,33 @@ and feet, the cross street reached, each street crossed with its crossing's sign
 tactile paving and curb cut, the turns, and on which side the place is. mode "drive" keeps to roads and respects
 one-way streets; mode "transit" gives the first direct ride (no transfer) from a stop near the start to a stop near
 the place, with the walks to and from the stops.
+
+## Directions and address search packs (December 2026; own format, not place packs)
+
+Two kinds of file per US state, listed in `directions.json` of the release `directions` (placepacks/directions.py;
+README, "Directions and address search packs"). They are not `.osmpack` files, so a program that opens every place
+pack in its folder never mistakes them for one.
+
+**directions.json**: `{"format": "place-packs-directions-list", "version": 1, "built": "YYYYMMDD", "release":
+"directions", "packs": {key: entry}, "attribution": {...}, "licences": {...}}`, compact, at most 4 MB. The key is
+`<region>-routing` or `<region>-addresses`. An entry: `region`, `kind` ("routing" or "addresses"), `file` (the name
+on the person's computer: `us-vermont-routing.tar`, `us-vermont.addrbook`), `size` and `sha256` of that file,
+`compression` ("gzip"), `built`, `parts` (`[{name, size, sha256}]`, in order: the gzip stream is cut into parts of
+at most 1.9 GB, `<region>-routing-YYYYMMDD.tar.gz`, then `.part2`, `.part3` ...), `osm_date`, `counts`, and for
+routing `engine` ("valhalla 3.9.3").
+
+**Routing pack** (`us-vermont-routing.tar`): Valhalla's tile extract (a tar of its graph tiles with its index, made
+by `valhalla_build_extract`), from the state's Geofabrik extract with `include_bicycle` off. Read with
+`valhalla.Actor` and `mjolnir.tile_extract` set to the file.
+
+**Address book** (`us-vermont.addrbook`, SQLite, placepacks/addressbook.py):
+
+| Table | Columns | What |
+|---|---|---|
+| meta | key, value | format (`place-packs-address-book`), version (1), region_id, region_name, state (two-letter code), built, bounds (south,west,north,east), counts (JSON), merged (JSON: rows merged between the sources and within one), notice, attribution |
+| sources | id, name, licence, attribution, url | `nad` and `osm` |
+| addresses | id, number, street, unit, city, zip, lat, lon, acell, sources | one row per address; lat and lon in microdegrees; acell = floor((lat + 90) * 1000) * 360000 + floor((lon + 180) * 1000); sources "nad", "osm" or "nad osm" |
+| address_words | FTS5 (contentless, rowid = addresses.id): words | the normalised number, street ("N Main St." is "north main street"), unit (its identifier only), city and ZIP |
+| place_links | address, place, how | a named place at an address: its key in the core, extra or businesses part ("n123", "w45", another source's key); how "address" (its own address tags) or "likely" (the nearest address within 40 m) |
+
+Nothing else is kept: no names, phones, hours or notes (those stay in the place packs, found by the key).

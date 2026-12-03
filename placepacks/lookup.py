@@ -34,7 +34,6 @@ import math
 import os
 import sqlite3
 import threading
-import urllib.parse
 import weakref
 
 from placepacks import fmt
@@ -318,14 +317,25 @@ class PackReader:
     """One pack (read-only). meta, sources ({id: row dict}), region, part, latest and start (months), bounds."""
 
     def __init__(self, path):
-        """Open the pack read-only. Raises ValueError when the file is not a place pack of this format."""
+        """Open the pack read-only. Raises ValueError when the file is not a place pack of this format, also when
+        it is damaged or misses a table (every SQLite error while reading it becomes ValueError); the file is then
+        closed again, so it is not left locked (Windows cannot delete or replace a file that is open)."""
         self.path = path
+        self.con = None
+        self._lock = threading.Lock()
         try:
-            self.con = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(path))}?mode=ro", uri=True,
-                                       check_same_thread=False)
-            self.meta = dict(self.con.execute("SELECT key, value FROM meta").fetchall())
+            self._open(path)
         except sqlite3.Error as e:
-            raise ValueError(f"{os.path.basename(path)} is not a place pack ({e}).") from None
+            self.close()
+            raise ValueError(f"{os.path.basename(path)} is not a place pack, or it is damaged ({e}).") from None
+        except BaseException:
+            self.close()
+            raise
+
+    def _open(self, path):
+        """The work of __init__: open the file and read the meta table, the sources and what the pack holds."""
+        self.con = sqlite3.connect(fmt.read_only_uri(path), uri=True, check_same_thread=False)
+        self.meta = dict(self.con.execute("SELECT key, value FROM meta").fetchall())
         if self.meta.get("format") != fmt.PACK_FORMAT:
             raise ValueError(f"{os.path.basename(path)} is not a place pack.")
         version = int(self.meta.get("version", "0") or 0)
@@ -344,7 +354,6 @@ class PackReader:
             self.bounds = tuple(float(v) for v in self.meta.get("bounds", "").split(","))
         except ValueError:
             self.bounds = ()
-        self._lock = threading.Lock()
         # Each source's own history start (Wikidata may start in 1717, the businesses in 2026): a picture is "older
         # than the data" for a layer only when it is older than that layer's first month.
         self.source_start = {}

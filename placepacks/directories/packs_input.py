@@ -39,7 +39,7 @@ def places(path):
     """Yield the businesses listed now in a businesses pack: {"key", "source", "name", "type", "brand", "lat",
     "lon", "phone", "website", "opening_hours"} (the details are "" when the pack has none)."""
     from placepacks import fmt
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    db = sqlite3.connect(fmt.read_only_uri(path), uri=True)
     try:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         month = int(dict(db.execute("SELECT key, value FROM meta").fetchall()).get("built_month") or 0)

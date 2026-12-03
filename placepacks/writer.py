@@ -409,7 +409,7 @@ class PackWriter:
             # before (the addresses from core and extra), a sub-region from its parent's (keep says which rows).
             month_text = merge_history(db, path, self.month, keep, carry, self.carried)
             previous_month = max(previous_month, month_text)
-            prev = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            prev = sqlite3.connect(fmt.read_only_uri(path), uri=True)
             prev_meta = dict(prev.execute("SELECT key, value FROM meta").fetchall())
             builds += [int(b) for b in prev_meta.get("builds", month_text).split(",") if b.strip()]
             prev.close()
@@ -583,7 +583,7 @@ def merge_history(db, previous, month, keep=None, carry=(), carried=None):
     them. Returns the previous pack's month (text)."""
     keep = keep or Keep()
     carry = sorted(set(carry or ()))
-    prev = sqlite3.connect(f"file:{previous}?mode=ro", uri=True)
+    prev = sqlite3.connect(fmt.read_only_uri(previous), uri=True)
     try:
         last_month = int(dict(prev.execute("SELECT key, value FROM meta").fetchall()).get("built_month", "0"))
         db.execute("CREATE TEMP TABLE old_addr AS SELECT * FROM addr WHERE 0")

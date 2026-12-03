@@ -44,7 +44,7 @@ def combine(region_id, part, paths, out):
     # last month becomes the newest month), never "ended" because only a sibling was rebuilt.
     newest = 0
     for path in paths:
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        con = sqlite3.connect(fmt.read_only_uri(path), uri=True)
         newest = max(newest, int(dict(con.execute("SELECT key, value FROM meta")).get("built_month", "0") or 0))
         con.close()
     for i, path in enumerate(paths):
@@ -86,7 +86,7 @@ def combine(region_id, part, paths, out):
             db.execute(f"INSERT INTO main.{table} ({', '.join(mine)}) SELECT {', '.join(picks)} FROM "
                        f"{alias}.{table} o ORDER BY o.id")
         if "address_cells" in have:
-            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            con = sqlite3.connect(fmt.read_only_uri(path), uri=True)
             db.executemany("INSERT INTO addr (key, source, name, cls, street, city, lat, lon, first, last) VALUES "
                            "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            [r[:9] + ((newest if 0 < own < newest and r[9] is not None and r[9] >= own else r[9]),)

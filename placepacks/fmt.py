@@ -42,6 +42,34 @@ ON_REQUEST_PARTS = ("names", "navigation", "services")
 
 # ------------------------------------------------------------------------------------------- months
 
+def file_uri(path, windows=None):
+    """A "file:" address (URI) of a file for SQLite, with every character that means something in an address
+    ("#", "%", "?", spaces ...) written as %XX. Without this a folder named "Packs #2" or "50% off" cut the address
+    short: SQLite took the rest as a fragment or as options, dropped "mode=ro" and could open (or create) another
+    file. path: any path (made absolute here); windows: whether it is a Windows path (this computer's when None).
+    "D:\\Packs #2\\x.osmpack" becomes "file:///D:/Packs%20%232/x.osmpack"; a network path
+    "\\\\server\\share\\x.osmpack" becomes "file:////server/share/x.osmpack" (SQLite refuses a host name after
+    "file://"). The same rules as the Digital Accessibility Toolkit's core/common.py file_uri."""
+    import os
+    import urllib.parse
+    windows = sys.platform == "win32" if windows is None else windows
+    if windows:
+        import ntpath
+        if not ntpath.isabs(path):
+            path = os.path.abspath(path)
+        path = path.replace("\\", "/")
+    else:
+        path = os.path.abspath(path)
+    if not path.startswith("/"):
+        path = "/" + path                           # "D:/..." -> "/D:/..."
+    return "file://" + urllib.parse.quote(path, safe="/:")
+
+
+def read_only_uri(path, windows=None):
+    """The read-only SQLite address of the database at path: file_uri(path) + "?mode=ro" (use with uri=True)."""
+    return file_uri(path, windows) + "?mode=ro"
+
+
 def month_of(date=None):
     """YYYYMM of a date (today by default)."""
     date = date or datetime.date.today()

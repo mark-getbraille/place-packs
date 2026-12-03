@@ -1047,7 +1047,7 @@ def wof_to_csv(db_path, target):
     """Write the current neighbourhoods (and boroughs and campuses) of a Who's On First SQLite bundle whose geometry
     source is open (WOF_OPEN) as CSV: id, name, placetype, source, lat, lon. Returns the rows."""
     import sqlite3
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    con = sqlite3.connect(fmt.read_only_uri(db_path), uri=True)
     count = 0
     marks = ",".join("?" * len(WOF_PLACETYPES))
     with open(target, "w", newline="", encoding="utf-8") as out:

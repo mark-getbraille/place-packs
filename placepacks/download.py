@@ -428,11 +428,18 @@ def remove_pack(key, folder=None):
 
 
 def add_pack_file(path, folder=None):
-    """Copy a pack file into the pack folder under its key's name. Returns the new path."""
+    """Copy a pack file into the pack folder under its key's name. Returns the new path. The name comes from the
+    pack's own region and part, so they must be a known region's (manifest.split_key, regions.json): a pack whose
+    region is "../../somewhere" or anything else that is not a region key is refused with ValueError, so a file
+    given to the program can never be written outside the pack folder."""
     from placepacks.lookup import PackReader
     reader = PackReader(path)
-    key = manifest.key_of(reader.region_id or os.path.basename(path)[:-len(fmt.PACK_SUFFIX)], reader.part)
-    reader.close()
+    try:
+        key = manifest.key_of(reader.region_id or os.path.basename(path)[:-len(fmt.PACK_SUFFIX)], reader.part)
+    finally:
+        reader.close()
+    if manifest.split_key(key) is None:
+        raise ValueError(f"{os.path.basename(path)} is not a place pack of a known region, so it was not added.")
     folder = folder or default_folder()
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, local_name(key))
